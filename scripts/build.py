@@ -9,12 +9,11 @@
 Text is outlined to paths, so readers need no fonts. Latin text uses Bahnschrift, which ships
 with Windows and is not redistributable: run this on Windows.
 """
-import argparse, base64, collections, datetime, io, json, os, pathlib, urllib.request
+import argparse, base64, collections, datetime, json, os, pathlib, urllib.request
 
 from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont
-from PIL import Image, ImageDraw
 
 HERE = pathlib.Path(__file__).resolve().parent
 USER = 'Aperfish'
@@ -167,64 +166,36 @@ def icon(kind, x, y, s, c):
     return f'<path transform="translate({x} {y}) scale({s / 24})" d="{d}" fill="none" stroke="{c}" stroke-width="2"/>'
 
 
-def portrait():
-    """scripts/avatar.png as a data URI. A picture with its own transparency is used as it is;
-    the current one is on white, so its backdrop and the gaps in the hair are cut out."""
-    im = Image.open(HERE / 'avatar.png').convert('RGBA')
-    if im.getchannel('A').getextrema()[0] == 255 and im.size == (421, 421):
-        for c in [(0, 0), (420, 0), (0, 300), (420, 300), (420, 420), (0, 420),
-                  (266, 261), (92, 273), (107, 215), (275, 234), (294, 346), (67, 366)]:
-            p = im.getpixel(c)
-            if p[3] and min(p[:3]) > 240:
-                ImageDraw.floodfill(im, c, (255, 255, 255, 0), thresh=18)
-        src, dst, (w, h) = im.copy().load(), im.load(), im.size
-
-        def near(x, y, r):
-            return [src[a, b] for a in range(max(0, x - r), min(w, x + r + 1)) for b in range(max(0, y - r), min(h, y + r + 1))]
-        for y in range(h):  # turn the white fringe into partial transparency
-            for x in range(w):
-                p = src[x, y]
-                if p[3] and any(q[3] == 0 for q in near(x, y, 1)):
-                    ref = min((q for q in near(x, y, 2) if q[3]), key=lambda q: sum(q[:3]))
-                    al = max(.02, min(1, (765 - sum(p[:3])) / max(1, 765 - sum(ref[:3]))))
-                    dst[x, y] = tuple(max(0, min(255, round(255 - (255 - v) / al))) for v in p[:3]) + (round(255 * al),)
-    b = io.BytesIO()
-    im.save(b, 'PNG', optimize=True)
-    return 'data:image/png;base64,' + base64.b64encode(b.getvalue()).decode()
+def art(name, x, y, w, h):
+    """The header illustration ("spring", drawn by Aperfish), already flattened with its slanted edge."""
+    src = base64.b64encode((HERE / 'art' / f'{name}.webp').read_bytes()).decode()
+    return f'<image href="data:image/webp;base64,{src}" x="{x}" y="{y}" width="{w}" height="{h}" class="up"/>'
 
 
-AV = portrait()
 NAME = '囚魚玖 / Aperfish — 插画手，业余 vibecoding'
 
 # hero
-b = R(0, 0, 880, 420, INK) + R(0, 0, 880, 420, 'url(#g)')
-b += P('560,0 880,0 880,420 462,420', PAP) + P('560,0 880,0 880,420 462,420', 'url(#g2)')
-b += '<clipPath id="pp"><polygon points="560,0 880,0 880,420 462,420"/></clipPath><g clip-path="url(#pp)">' + T(890, 150, 'APERFISH', 160, '#dde3e4', 700, 75, -3, 'end') + '</g>'
-b += P('548,0 560,0 462,420 450,420', SIG, 'class="up"')
-b += f'<image href="{AV}" x="478" y="8" width="412" height="412" class="up d1"/>'
-b += P('740,420 760,376 880,376 880,420', INK) + T(868, 404, 'ASATORINA.TOP', 15, PAP, 600, 80, .8, 'end')
+b = R(0, 0, 880, 420, INK) + R(0, 0, 880, 420, 'url(#g)') + art('hero', 386, 0, 494, 420)
+b += P('716,420 731,388 880,388 880,420', INK) + T(868, 410, 'ILLUST. APERFISH', 14, PAP, 600, 80, .8, 'end')
 b += R(40, 36, 34, 6, SIG, 'class="gx"') + T(84, 44, 'PERSONNEL FILE', 14, PAP, 500, 100, 2) + T(234, 44, '/ 人事档案', 13, MUT)
 b += '<g class="in d1">' + T(36, 154, '囚魚玖', 96, '#fff', 900, tr=-3) + '</g><g class="in d2">' + T(40, 202, 'APERFISH', 40, MUT, 700, 75, 1) + '</g><g class="up d2">'
-for i, (ic, z, e) in enumerate([('pen', '插画手', 'ILLUSTRATOR'), ('code', '业余 VIBECODING', 'SIDE PROJECT')]):
-    x = 40 + i * 170
-    b += R(x, 232, 44, 44, 'none' if i else PAP, f'stroke="{PAP}"' if i else '') + icon(ic, x + 10, 242, 24, PAP if i else INK)
-    b += T(x + 54, 251, z, 16, '#fff', 700) + T(x + 54, 270, e, 12, MUT, tr=1)
-b += '</g><g class="up d3">' + L(40, 310, 440, 310, '#fff', 1, 'stroke-opacity=".22"')
-for i, (z, e, v) in enumerate(FACTS):
-    x = 40 + i * 142
+for x, ic, z, e, on in [(40, 'pen', '插画手', 'ILLUSTRATOR', 1), (190, 'code', '业余 VIBECODING', 'SIDE PROJECT', 0)]:
+    b += R(x, 232, 44, 44, PAP if on else 'none', '' if on else f'stroke="{PAP}"') + icon(ic, x + 10, 242, 24, INK if on else PAP)
+    b += T(x + 54, 251, z, 16, '#fff', 700, 85) + T(x + 54, 270, e, 12, MUT, wd=90, tr=.8)
+b += '</g><g class="up d3">' + L(40, 310, 378, 310, '#fff', 1, 'stroke-opacity=".22"')
+for x, (z, e, v) in zip((40, 170, 286), FACTS):
     b += T(x, 336, z, 13, MUT) + T(x + 32, 336, e, 12, MUT, tr=1) + T(x, 366, v, 23, '#fff', 600, 85, .5)
-save('hero', 880, 420, NAME, b + '</g>', grid('g', 40, SIG, .08) + grid('g2', 40, INK, .07))
+save('hero', 880, 420, NAME, b + '</g>', grid('g', 40, SIG, .08))
 
-b = R(0, 0, 440, 528, INK) + R(0, 0, 440, 528, 'url(#g)')
-b += '<clipPath id="pp"><polygon points="0,0 440,0 440,246 0,300"/></clipPath>' + P('0,0 440,0 440,258 0,312', SIG, 'class="up"') + P('0,0 440,0 440,246 0,300', PAP) + P('0,0 440,0 440,246 0,300', 'url(#g2)')
-b += '<g clip-path="url(#pp)">' + T(220, 142, 'APERFISH', 150, '#dde3e4', 700, 75, -3, 'middle') + f'<image href="{AV}" x="62" y="-24" width="334" height="334" class="up d1"/></g>'
-b += '<g class="in d1">' + T(20, 392, '囚魚玖', 78, '#fff', 900, tr=-2) + '</g><g class="in d2">' + T(420, 390, 'APERFISH', 34, MUT, 700, 75, 1, 'end') + '</g><g class="up d2">'
+b = R(0, 0, 440, 566, INK) + R(0, 0, 440, 566, 'url(#g)')
+b += art('hero-m', 0, 0, 440, 350)
+b += '<g class="in d1">' + T(20, 430, '囚魚玖', 78, '#fff', 900, tr=-2) + '</g><g class="in d2">' + T(420, 428, 'APERFISH', 34, MUT, 700, 75, 1, 'end') + '</g><g class="up d2">'
 for x, ic, z, on in [(22, 'pen', '插画手', 1), (166, 'code', '业余 VIBECODING', 0)]:
-    b += R(x, 412, 38, 38, PAP if on else 'none', '' if on else f'stroke="{PAP}"') + icon(ic, x + 8, 420, 22, INK if on else PAP) + T(x + 50, 438, z, 20, '#fff', 700)
-b += '</g><g class="up d3">' + L(22, 466, 418, 466, '#fff', 1, 'stroke-opacity=".22"')
+    b += R(x, 450, 38, 38, PAP if on else 'none', '' if on else f'stroke="{PAP}"') + icon(ic, x + 8, 458, 22, INK if on else PAP) + T(x + 50, 476, z, 20, '#fff', 700)
+b += '</g><g class="up d3">' + L(22, 504, 418, 504, '#fff', 1, 'stroke-opacity=".22"')
 for x, (z, e, v) in zip((22, 166, 290), FACTS):
-    b += T(x, 488, z, 15, MUT) + T(x, 514, v, 23, '#fff', 600, 85, .3)
-save('hero-m', 440, 528, NAME, b + '</g>', grid('g', 40, SIG, .08) + grid('g2', 40, INK, .07))
+    b += T(x, 526, z, 15, MUT) + T(x, 552, v, 23, '#fff', 600, 85, .3)
+save('hero-m', 440, 566, NAME, b + '</g>', grid('g', 40, SIG, .08))
 
 # section headers
 for n, no, en, zh, note in [('h1', '01', 'OPERATIONS', '作战记录', '点击关卡进入仓库'), ('h2', '02', 'ATTRIBUTES', '能力测定', '按公开仓库代码量统计'), ('h3', '03', 'ACTIVITY', '勤务日志', 'GitHub 近 26 周贡献')]:

@@ -1,2 +1,1 @@
 fonttools==4.69.1
-pillow==13.0.0
