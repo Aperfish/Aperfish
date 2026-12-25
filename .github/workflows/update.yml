@@ -40,5 +40,4 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -q -m "Update profile graphics"
-          git pull -q --rebase origin main
           git push -q
