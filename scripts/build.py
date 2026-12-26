@@ -53,13 +53,44 @@ CARDS = [
 QUERY = '''query($u:String!){user(login:$u){
   contributionsCollection{contributionCalendar{weeks{contributionDays{date contributionCount contributionLevel}}}}
   repositories(first:100,ownerAffiliations:OWNER,isFork:false,privacy:PUBLIC){nodes{
-    name latestRelease{tagName} languages(first:50){edges{size node{name}}}}}}}'''
+    name latestRelease{tagName} languages(first:50){edges{size node{name}}}}}
+  %s}}'''
+MONTH = '''%s:contributionsCollection(from:"%sT00:00:00Z",to:"%sT23:59:59Z"){
+    commitContributionsByRepository(maxRepositories:100){repository{nameWithOwner isPrivate} contributions{totalCount}}
+    pullRequestContributions(first:100){nodes{pullRequest{merged repository{isPrivate}}}}
+    pullRequestReviewContributions(first:100){nodes{pullRequest{repository{isPrivate}}}}
+    issueContributions(first:100){nodes{issue{repository{isPrivate}}}}
+    repositoryContributions(first:100){nodes{repository{isPrivate isFork}}}}'''
+
+
+def last_months(n):
+    """First and last day of the current month and the ones before it, newest first."""
+    end = datetime.datetime.now(datetime.timezone.utc).date()
+    for _ in range(n):
+        first = end.replace(day=1)
+        yield first, (first + datetime.timedelta(days=31)).replace(day=1) - datetime.timedelta(days=1)
+        end = first - datetime.timedelta(days=1)
+
+
+def summarize(month, c):
+    """One month of contribution activity. Private repositories are left out, whatever token is used."""
+    def public(kind, key):
+        found = [n[key] for n in c[kind]['nodes'] if n and n[key]]
+        return [x for x in found if not (x if key == 'repository' else x['repository'])['isPrivate']]
+    commits = [[x['repository']['nameWithOwner'], x['contributions']['totalCount']]
+               for x in c['commitContributionsByRepository'] if not x['repository']['isPrivate']]
+    prs, repos = public('pullRequestContributions', 'pullRequest'), public('repositoryContributions', 'repository')
+    return {'month': month, 'commits': sorted(commits, key=lambda x: (-x[1], x[0])),
+            'prs': len(prs), 'merged': sum(p['merged'] for p in prs), 'repos': len(repos), 'forks': sum(x['isFork'] for x in repos),
+            'issues': len(public('issueContributions', 'issue')), 'reviews': len(public('pullRequestReviewContributions', 'pullRequest'))}
 
 
 def fetch():
+    months = list(last_months(3))
+    query = QUERY % ' '.join(MONTH % (f'm{i}', a, b) for i, (a, b) in enumerate(months))
     req = urllib.request.Request(
         'https://api.github.com/graphql',
-        json.dumps({'query': QUERY, 'variables': {'u': USER}}).encode(),
+        json.dumps({'query': query, 'variables': {'u': USER}}).encode(),
         {'Authorization': 'bearer ' + os.environ['GITHUB_TOKEN'], 'User-Agent': 'profile-readme'})
     with urllib.request.urlopen(req, timeout=30) as res:
         body = json.load(res)
@@ -74,7 +105,8 @@ def fetch():
         for e in repo['languages']['edges']:
             langs[e['node']['name']] += e['size']
     return {'weeks': user['contributionsCollection']['contributionCalendar']['weeks'],
-            'langs': dict(langs), 'versions': versions}
+            'langs': dict(langs), 'versions': versions,
+            'months': [summarize(f'{a:%Y-%m}', user[f'm{i}']) for i, (a, _) in enumerate(months)]}
 
 
 data = json.loads(args.data.read_text(encoding='utf-8')) if args.data else fetch()
@@ -190,6 +222,10 @@ lang_title = '语言构成：' + '，'.join(f'{l} {v / total * 100:.1f}%' for l,
 def count(weeks): return sum(q['contributionCount'] for w in weeks for q in w['contributionDays'])
 
 
+# The two latest months with something in them, so the first days of a month are not an empty chart.
+MONTHS = [m for m in data['months'] if m['commits'] or m['prs'] or m['repos'] or m['issues'] or m['reviews']][:2] or data['months'][:1]
+
+
 def draw(suffix, c):
     """Draw every graphic once in the palette c."""
     bg, fg, block, on_block, body, muted, signal = (c[k] for k in ('bg', 'fg', 'block', 'on_block', 'body', 'muted', 'signal'))
@@ -221,7 +257,7 @@ def draw(suffix, c):
     save('hero-m', 440, 566, NAME, b + '</g>', grid(40, .08))
 
     # section headers
-    for n, no, en, zh, note in [('h1', '01', 'OPERATIONS', '作战记录', '点击关卡进入仓库'), ('h2', '02', 'ATTRIBUTES', '能力测定', '按公开仓库代码量统计'), ('h3', '03', 'ACTIVITY', '勤务日志', 'GitHub 近 26 周贡献')]:
+    for n, no, en, zh, note in [('h1', '01', 'OPERATIONS', '作战记录', '点击关卡进入仓库'), ('h2', '02', 'CONTRIBUTION ACTIVITY', '近期行动', '按月统计公开仓库'), ('h3', '03', 'ATTRIBUTES', '能力测定', '按公开仓库代码量统计'), ('h4', '04', 'CONTRIBUTIONS', '勤务日志', 'GitHub 近 26 周贡献')]:
         b = R(0, 0, 880, 64, bg) + P('0,0 74,0 58,64 0,64', SIG) + T(33, 44, no, 32, INK, 700, 75, 0, 'middle') + T(92, 43, zh, 24, fg, 900)
         b += T(204, 42, en, 20, muted, 600, 80, 2) + T(860, 41, note, 14, muted, a='end') + R(0, 62, 880, 2, SIG, 'class="gx" fill-opacity=".6"')
         save(n, 880, 64, f'{zh} {en}', b)
@@ -251,6 +287,74 @@ def draw(suffix, c):
             b += T(14, (106 if len(short_name) == 2 else 117) + k * 23, t, 22, fg, 600, 80)
         b += T(14, 156, short, 18, body, wd=85) + T(14, 182, lang, 17, signal, 500, 95)
         save(f'op{i + 1}-m', 216, 196, title, b, grid(29, .07), -4 * (i % 2), 220)
+
+    # contribution activity, month by month
+    def repo_name(x, y, full, size, room):
+        owner, name = full.split('/')
+        owner += '/'
+        wd = fit(full, size, 600, room)
+        if layout(full, size, 600, wd, 0)[1] > room:  # too long even when condensed: drop the owner, then cut the name
+            owner, wd = '', fit(name, size, 600, room)
+            while layout(name, size, 600, wd, 0)[1] > room:
+                name = name.rstrip('.')[:-1] + '...'
+        left = layout(owner, size, 400, wd, 0)[1] if owner else 0
+        return (T(x, y, owner, size, muted, 400, wd) if owner else '') + T(x + left, y, name, size, fg, 600, wd)
+
+    def facts_of(m):
+        rows = [('提交', 'COMMITS', sum(n for _, n in m['commits']), f"{len(m['commits'])} 个仓库"),
+                ('拉取请求', 'PULL REQUESTS', m['prs'], f"已合并 {m['merged']}"),
+                ('新建仓库', 'NEW REPOS', m['repos'], f"含 FORK {m['forks']}" if m['forks'] else '')]
+        if m['issues'] or m['reviews']:
+            rows.append(('议题与评审', 'ISSUES / REVIEWS', m['issues'] + m['reviews'], f"评审 {m['reviews']}"))
+        return rows
+
+    def top_repos(m, n):
+        shown = m['commits'][:n]
+        rest = m['commits'][n:]
+        return shown, (len(rest), sum(k for _, k in rest))
+
+    H = 212
+    b = R(0, 0, 880, H * len(MONTHS), bg) + R(0, 0, 880, H * len(MONTHS), 'url(#g)') + L(66, 0, 66, H * len(MONTHS), SIG, 2, 'stroke-opacity=".45"')
+    for i, m in enumerate(MONTHS):
+        y0, (year, mon) = i * H, m['month'].split('-')
+        if i:
+            b += L(110, y0, 856, y0, fg, 1, 'stroke-opacity=".16"')
+        b += P(f'24,{y0 + 26} 108,{y0 + 26} 94,{y0 + 90} 24,{y0 + 90}', block if i else SIG) + T(60, y0 + 75, mon, 48, on_block if i else INK, 700, 75, 0, 'middle')
+        b += R(24, y0 + 98, 84, 24, bg) + T(60, y0 + 116, year, 16, muted, 500, 90, 1, 'middle')
+        shown, (more, more_n) = top_repos(m, 5)
+        for k, (name, n) in enumerate(shown):
+            y = y0 + 40 + k * 29
+            b += repo_name(136, y, name, 16, 270) + R(416, y - 10, max(3, round(120 * n / shown[0][1], 1)), 9, block if k or i else SIG, f'class="gx d{min(k, 3)}"') + T(580, y, str(n), 17, fg, 600, 85, 0, 'end')
+        if more:
+            b += T(136, y0 + 40 + 5 * 29, f'其余 {more} 个仓库', 14, muted) + T(580, y0 + 40 + 5 * 29, str(more_n), 17, muted, 600, 85, 0, 'end')
+        if not shown:
+            b += T(136, y0 + 40, '本月暂无提交', 16, muted)
+        b += L(612, y0 + 26, 612, y0 + H - 26, fg, 1, 'stroke-opacity=".16"')
+        for k, (zh, en, n, note) in enumerate(facts_of(m)):
+            y = y0 + 44 + k * 43
+            b += T(636, y, zh, 15, fg, 700) + T(636, y + 16, en, 11, muted, 400, 90, .8)
+            b += T(856, y + 3, str(n), 26, signal if k == 0 else fg, 700, 80, 0, 'end') + T(804, y + 2, note, 13, muted, a='end')
+    feed_title = '近期行动：' + '；'.join(f"{m['month']} 提交 {sum(n for _, n in m['commits'])} 次，拉取请求 {m['prs']} 个，新建仓库 {m['repos']} 个" for m in MONTHS)
+    save('feed', 880, H * len(MONTHS), feed_title, b, grid(40, .06))
+
+    H = 318
+    b = R(0, 0, 440, H * len(MONTHS), bg) + R(0, 0, 440, H * len(MONTHS), 'url(#g)')
+    for i, m in enumerate(MONTHS):
+        y0, (year, mon) = i * H, m['month'].split('-')
+        if i:
+            b += L(20, y0, 420, y0, fg, 1, 'stroke-opacity=".16"')
+        b += P(f'20,{y0 + 22} 98,{y0 + 22} 84,{y0 + 80} 20,{y0 + 80}', block if i else SIG) + T(28, y0 + 66, mon, 40, on_block if i else INK, 700, 75) + T(31 + layout(mon, 40, 700, 75, 0)[1], y0 + 65, '月', 17, on_block if i else INK, 700)
+        for (zh, _, n, _), x in zip(facts_of(m), (182, 296, 410)):
+            b += T(x, y0 + 50, str(n), 34, fg, 700, 75, 0, 'end') + T(x, y0 + 76, zh, 16, muted, a='end')
+        shown, (more, more_n) = top_repos(m, 4)
+        for k, (name, n) in enumerate(shown):
+            y = y0 + 116 + k * 44
+            b += repo_name(20, y, name, 18, 340) + T(420, y, str(n), 20, fg, 600, 85, 0, 'end') + R(20, y + 10, max(3, round(400 * n / shown[0][1], 1)), 7, block if k or i else SIG, f'class="gx d{min(k, 3)}"')
+        if more:
+            b += T(20, y0 + 296, f'其余 {more} 个仓库', 16, muted) + T(420, y0 + 296, str(more_n), 20, muted, 600, 85, 0, 'end')
+        if not shown:
+            b += T(20, y0 + 116, '本月暂无提交', 18, muted)
+    save('feed-m', 440, H * len(MONTHS), feed_title, b, grid(40, .06))
 
     # languages
     b, m = R(0, 0, 880, 212, bg) + R(0, 0, 880, 212, 'url(#g)'), R(0, 0, 440, 264, bg) + R(0, 0, 440, 264, 'url(#g)')
@@ -304,11 +408,11 @@ def draw(suffix, c):
 for suffix, palette in THEMES.items():
     draw(suffix, palette)
 
-# GitHub sometimes reports no contributions at all while it recounts them. Keep the last chart then.
+# GitHub reports no contributions at all while the profile is set to private. Keep the last charts then.
 old = args.out / 'activity.svg'
 if count(data['weeks'][-26:]) == 0 and old.exists() and '近 26 周 0 次' not in old.read_text(encoding='utf-8'):
-    files = {k: v for k, v in files.items() if not k.startswith('activity')}
-    print('::warning::GitHub reported 0 contributions; the previous activity chart was kept')
+    files = {k: v for k, v in files.items() if not k.startswith(('activity', 'feed'))}
+    print('::warning::GitHub reported 0 contributions; the previous contribution charts were kept')
 
 # Everything drew without an error: write it all.
 args.out.mkdir(parents=True, exist_ok=True)
